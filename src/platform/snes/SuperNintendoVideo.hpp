@@ -38,16 +38,31 @@ public:
     /// byteCount must be even and non-zero; zero is a no-op.
     void UploadVram(uint16_t wordAddress, const void* source, uint16_t byteCount);
 
+    /// Like UploadCgram, but the source is a 24-bit ROM address (bank:offset),
+    /// such as an asset packed into an extra LoROM bank by tools/rom_bank.py.
+    /// The source must not cross a bank boundary.
+    void UploadCgramFromRom(uint8_t firstIndex, uint32_t romAddress, uint16_t byteCount);
+
+    /// Like UploadVram, but the source is a 24-bit ROM address (bank:offset).
+    /// The source must not cross a bank boundary.
+    void UploadVramFromRom(uint16_t wordAddress, uint32_t romAddress, uint16_t byteCount);
+
     /// Sets BG1's 10-bit scroll offsets. The PPU never displays scanline 0,
     /// so a vertical offset of 0 hides tilemap row 0; use
     /// FirstLineVerticalScroll to put tilemap line 0 on the first visible line.
     void SetBg1Scroll(uint16_t horizontal, uint16_t vertical);
 
-    /// Enables the VBlank NMI so the frame counter starts advancing.
-    void EnableVBlankInterrupt();
+    /// Enables the VBlank NMI so the frame counter starts advancing. With
+    /// autoReadJoypad the CPU also latches the controllers into JOY1..JOY4 at
+    /// the start of every VBlank (see SuperNintendoJoypad).
+    void EnableVBlankInterrupt(bool autoReadJoypad = false);
 
     /// Releases force-blank at full brightness.
     void ScreenOn();
+
+    /// Enters force-blank (display off, VRAM/CGRAM freely writable) without
+    /// waiting for VBlank; the current frame ends black from this line on.
+    void ForceBlank();
 
     /// Releases force-blank at the given master brightness (0 black .. 15 full).
     /// Call during VBlank (right after WaitForVBlank) for a tear-free change.
@@ -65,6 +80,11 @@ public:
 
     /// Number of VBlank interrupts seen since boot, wrapping at 16 bits.
     static uint16_t FrameCount();
+
+private:
+    /// Runs one general-purpose DMA on channel 0 from a 24-bit A-bus address
+    /// to B-bus register $21xx (bBusRegister) with the given DMAP mode.
+    static void RunDma(uint8_t mode, uint8_t bBusRegister, uint32_t source, uint16_t byteCount);
 };
 
 } // namespace helengine::snes

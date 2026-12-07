@@ -18,23 +18,53 @@ int SuperNintendoBootHost::Run() {
                      SuperNintendoSplashScene::TilemapByteCount());
     Video.SetBg1Scroll(0, FirstLineVerticalScroll);
 
-    SuperNintendoSplashFade fade(SuperNintendoVideo::IsPal() ? SuperNintendoSplashFade::PalFadeFrames
-                                                             : SuperNintendoSplashFade::NtscFadeFrames);
-    Video.EnableVBlankInterrupt();
-    Video.SetBrightness(fade.Brightness());
+    const bool pal = SuperNintendoVideo::IsPal();
+    const uint8_t fadeFrames = pal ? SuperNintendoSplashFade::PalFadeFrames : SuperNintendoSplashFade::NtscFadeFrames;
+    Video.EnableVBlankInterrupt(true);
+    Video.SetBrightness(0);
+    LastFrame = SuperNintendoVideo::FrameCount();
 
-    // Fade in on the VBlank frame counter, then hold the splash. There is no
-    // menu yet, so the Demo Disc's hold-and-fade-out to the menu is not run.
-    uint16_t lastFrame = SuperNintendoVideo::FrameCount();
+    // Demo Disc splash: 0.75 s fade in, 3.5 s hold, 0.75 s fade out.
+    RunFade(SuperNintendoSplashFade(fadeFrames));
+    WaitFrames(pal ? SplashHoldFramesPal : SplashHoldFramesNtsc);
+    RunFade(SuperNintendoSplashFade(fadeFrames, true));
+
+    // Swap scenes under force-blank, then fade the menu in from black.
+    Video.ForceBlank();
+    Menu.Upload(Video);
+    Video.SetBrightness(0);
+    Video.WaitForVBlank();
+    LastFrame = SuperNintendoVideo::FrameCount();
+    RunFade(SuperNintendoSplashFade(fadeFrames));
+
     for (;;) {
         Video.WaitForVBlank();
-        if (fade.IsComplete()) {
-            continue;
-        }
-        const uint16_t frame = SuperNintendoVideo::FrameCount();
-        fade.Advance(static_cast<uint16_t>(frame - lastFrame));
-        lastFrame = frame;
+        Menu.ApplyHighlight(Video);
+        Joypad.Poll();
+        Menu.HandleInput(Joypad);
+    }
+}
+
+uint16_t SuperNintendoBootHost::FramesSinceLastCall() {
+    const uint16_t frame = SuperNintendoVideo::FrameCount();
+    const uint16_t elapsed = static_cast<uint16_t>(frame - LastFrame);
+    LastFrame = frame;
+    return elapsed;
+}
+
+void SuperNintendoBootHost::RunFade(SuperNintendoSplashFade fade) {
+    while (!fade.IsComplete()) {
+        Video.WaitForVBlank();
+        fade.Advance(FramesSinceLastCall());
         Video.SetBrightness(fade.Brightness());
+    }
+}
+
+void SuperNintendoBootHost::WaitFrames(uint16_t frames) {
+    uint16_t waited = 0;
+    while (waited < frames) {
+        Video.WaitForVBlank();
+        waited = static_cast<uint16_t>(waited + FramesSinceLastCall());
     }
 }
 
