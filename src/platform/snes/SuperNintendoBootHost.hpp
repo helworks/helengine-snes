@@ -4,8 +4,9 @@
 
 namespace helengine::snes {
 
-/// Owns the SNES boot sequence for the diagnostic ROM: brings the PPU to a
-/// known state, uploads the red-square scene and then idles on VBlank forever.
+/// Owns the SNES boot sequence: brings the PPU to a known state, uploads the
+/// Demo Disc splash, fades it in on the VBlank counter and then idles on
+/// VBlank forever.
 class SuperNintendoBootHost {
     /// PPU backend used for every register and memory write.
     SuperNintendoVideo Video;

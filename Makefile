@@ -7,7 +7,8 @@ OBJECT_ROOT ?= $(BUILD_DIR)/obj
 ROM_TITLE := HELENGINE SNES
 
 CXX := mos-snes-clang++
-CXXFLAGS := -std=c++20 -fno-exceptions -fno-rtti -Os -Wall -Wextra -Werror -Isrc -MMD -MP
+# -Iassets: generated graphics (assets/splash/*.inc from tools/snes_background.py).
+CXXFLAGS := -std=c++20 -fno-exceptions -fno-rtti -Os -Wall -Wextra -Werror -Isrc -Iassets -MMD -MP
 
 SOURCES := $(wildcard src/*.cpp) $(wildcard src/platform/snes/*.cpp)
 OBJECTS := $(patsubst src/%.cpp,$(OBJECT_ROOT)/%.o,$(SOURCES))

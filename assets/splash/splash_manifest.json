@@ -1,0 +1,54 @@
+{
+  "bgMode": 1,
+  "bitsPerPixel": 4,
+  "bytes": {
+    "palette": 32,
+    "tilemap": 2048,
+    "tiles": 13504
+  },
+  "colours": [
+    "0x0000",
+    "0x7253",
+    "0x6B7F",
+    "0x3868",
+    "0x5AD6",
+    "0x6EBF",
+    "0x2CD3",
+    "0x7C1F",
+    "0x7FFF",
+    "0x7FE0",
+    "0x294A",
+    "0x1084",
+    "0x0DEC",
+    "0x4526",
+    "0x59CF",
+    "0x5050"
+  ],
+  "flippedTilemapEntries": 13,
+  "layout": {
+    "background": "#000000",
+    "logoHeightFraction": 0.9,
+    "logoSize": 202,
+    "logoX": 27,
+    "logoY": 11,
+    "screen": [
+      256,
+      224
+    ]
+  },
+  "palettes": 1,
+  "reduction": {
+    "dither": "none",
+    "minDistance5Bit": 6.0,
+    "palette": "most-covered source colours",
+    "resample": "area average over black"
+  },
+  "referenceRgbSha256": "dd44f46cba207a6028501a005118aa1a024ef79989e77400d46f23d89b42bd72",
+  "source": {
+    "file": "helen_of_code_logo.png",
+    "height": 2048,
+    "sha256": "2539a3c0abc6b39e3006b811c43a1050ac8eee64be479eeb21f591c7752178e9",
+    "width": 2048
+  },
+  "tiles": 422
+}

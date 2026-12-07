@@ -38,6 +38,22 @@ void SuperNintendoVideo::WritePalette(uint8_t index, uint16_t bgr555) {
     REG_CGDATA = static_cast<uint8_t>(bgr555 >> 8);
 }
 
+void SuperNintendoVideo::UploadCgram(uint8_t firstIndex, const uint16_t* colours, uint16_t byteCount) {
+    if (byteCount == 0) { return; }
+    REG_CGADD = firstIndex;
+    // CGDATA is a single byte port that takes low then high byte per entry,
+    // so the DMA writes one register, one byte per unit.
+    REG_DMAP0 = DMAP_TO_PPU | DMAP_ADDR_INC | DMAP_UNIT_1;
+    REG_BBAD0 = BBAD_CGDATA;
+    const uint32_t address = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(colours));
+    REG_A1T0L = static_cast<uint8_t>(address);
+    REG_A1T0H = static_cast<uint8_t>(address >> 8);
+    REG_A1B0 = static_cast<uint8_t>(address >> 16);
+    REG_DAS0L = static_cast<uint8_t>(byteCount);
+    REG_DAS0H = static_cast<uint8_t>(byteCount >> 8);
+    REG_MDMAEN = 0x01;
+}
+
 void SuperNintendoVideo::UploadVram(uint16_t wordAddress, const void* source, uint16_t byteCount) {
     if (byteCount == 0) { return; }
     REG_VMAIN = VMAIN_INC_HIGH_1;
@@ -62,8 +78,26 @@ void SuperNintendoVideo::EnableVBlankInterrupt() {
     REG_NMITIMEN = NMITIMEN_NMI;
 }
 
+void SuperNintendoVideo::SetBg1Scroll(uint16_t horizontal, uint16_t vertical) {
+    // Write-twice ports: low byte, then the top two bits.
+    REG_BG1HOFS = static_cast<uint8_t>(horizontal);
+    REG_BG1HOFS = static_cast<uint8_t>((horizontal >> 8) & 0x03);
+    REG_BG1VOFS = static_cast<uint8_t>(vertical);
+    REG_BG1VOFS = static_cast<uint8_t>((vertical >> 8) & 0x03);
+}
+
 void SuperNintendoVideo::ScreenOn() {
     REG_INIDISP = INIDISP_ON;
+}
+
+void SuperNintendoVideo::SetBrightness(uint8_t brightness) {
+    // Bit 7 clear releases force-blank; bits 3-0 are the master brightness.
+    REG_INIDISP = static_cast<uint8_t>(brightness & 0x0F);
+}
+
+bool SuperNintendoVideo::IsPal() {
+    // STAT78 bit 4: 0 = NTSC (60 Hz), 1 = PAL (50 Hz).
+    return (REG_STAT78 & 0x10) != 0;
 }
 
 void SuperNintendoVideo::WaitForVBlank() {
