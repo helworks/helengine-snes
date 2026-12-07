@@ -1,0 +1,79 @@
+{
+  "bgMode": 1,
+  "bitsPerPixel": 4,
+  "bytes": {
+    "palettes": 224,
+    "tilemap": 2048,
+    "tiles": 17760
+  },
+  "firstItemPalette": 1,
+  "flippedTilemapEntries": 14,
+  "labels": [
+    "Rendering",
+    "Physics",
+    "Games",
+    "Benchmarks",
+    "Options"
+  ],
+  "layout": {
+    "fontPixelsPerEm": {
+      "button": 17,
+      "footer": 9,
+      "title": 13
+    },
+    "footerTop": 209,
+    "itemHeight": 28,
+    "itemStep": 32,
+    "itemTop": 32,
+    "logo": [
+      110,
+      63,
+      137
+    ],
+    "panelWidth": 104,
+    "titleTops": [
+      9,
+      29
+    ]
+  },
+  "palettePurpose": [
+    "background, panel, title, footer",
+    "item 0: Rendering",
+    "item 1: Physics",
+    "item 2: Games",
+    "item 3: Benchmarks",
+    "item 4: Options",
+    "logo"
+  ],
+  "palettes": 7,
+  "referenceRgbSha256": [
+    "9cff960cef41d2c6cfd0ee18fdb75863250240148f5c930c1cb6a3e714813904",
+    "7e999a7ab9670839416d7321ad0ccb4a6318b3fd7c318c3e9d78d500601fbf2f",
+    "1dd00b643a06e5070dc4a3f1d4bf31c43bb1b875378ea8cbeb6ad03b80aed203",
+    "a272a1ab91d591140f8f267a3266b4c3ff85100d182fe65429712b6b5f6c232b",
+    "0bee3d32fbf44eb1144d8c2a701d5e61c495b11c538e27eba0b6b2c8ab8845d2"
+  ],
+  "sources": {
+    "background": {
+      "file": "assets/textures/menu/main_menu_background.png",
+      "sha256": "378946e4a31fed33a44fce65b7a99bc574f06a43cd5bba06913b3dcc9f1b8262"
+    },
+    "button_font": {
+      "file": "assets/fonts/DemoDiscMenuButtons.ttf",
+      "sha256": "fe3e8bdd64c1c9f3b9cf5189d06510c80d72cec28e03d04bffc560f77eec58d1"
+    },
+    "footer_font": {
+      "file": "assets/fonts/DemoDiscMenuCarousel.ttf",
+      "sha256": "fe3e8bdd64c1c9f3b9cf5189d06510c80d72cec28e03d04bffc560f77eec58d1"
+    },
+    "logo": {
+      "file": "assets/textures/menu/helengine-logo.png",
+      "sha256": "bc3a90daa7d52cb83e771c844f56d2a5e77cedebff118852b1bbbb5ef3d2b8f7"
+    },
+    "title_font": {
+      "file": "assets/fonts/DemoDiscMenuTitle.ttf",
+      "sha256": "dfcc306777a594d2815368547dd897e2ac82aff8073e55d9e682569939e49b81"
+    }
+  },
+  "tiles": 555
+}
