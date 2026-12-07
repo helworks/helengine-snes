@@ -3,7 +3,7 @@ param(
     [string]$RomPath = '',
     [string]$MesenPath = 'C:\dev\helworks\emus\Mesen_2.2.1_Windows\Mesen.exe',
     [string]$OutputDirectory = 'C:\temp\helworks-snes',
-    [int]$TimeoutSeconds = 30
+    [int]$TimeoutSeconds = 60
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,19 +39,23 @@ if ($counterAddress -eq 0) {
 
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $outputFull = (Resolve-Path -LiteralPath $OutputDirectory).Path
-$framePath = Join-Path $outputFull 'mesen_splash_frame.bmp'
-$reportPath = Join-Path $outputFull 'mesen_splash_report.txt'
-foreach ($stale in @($framePath, $reportPath)) {
+$frameNames = @('mesen_splash_frame.bmp', 'mesen_menu_frame.bmp', 'mesen_menu_selection1.bmp', 'mesen_menu_selection4.bmp', 'mesen_menu_wrapped0.bmp')
+$framePaths = @($frameNames | ForEach-Object { Join-Path $outputFull $_ })
+$reportPath = Join-Path $outputFull 'mesen_demodisc_report.txt'
+foreach ($stale in @($framePaths + $reportPath)) {
     if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale }
 }
 
-# Embed the converter's reference render into the Lua check.
+# Embed the converter's reference renders into the Lua check.
 $generatedDir = Join-Path $root 'build'
 New-Item -ItemType Directory -Force -Path $generatedDir | Out-Null
-$generatedLua = Join-Path $generatedDir 'splash_check.generated.lua'
+$generatedLua = Join-Path $generatedDir 'demodisc_check.generated.lua'
 & python (Join-Path $root 'tools\mesen_check_script.py') `
-    --template (Join-Path $root 'tools\mesen\splash_check.lua') `
-    --reference (Join-Path $root 'assets\splash\splash_reference.png') `
+    --template (Join-Path $root 'tools\mesen\demodisc_check.lua') `
+    --reference "splash=$(Join-Path $root 'assets\splash\splash_reference.png')" `
+    --reference "menu0=$(Join-Path $root 'assets\menu\menu_reference_0.png')" `
+    --reference "menu1=$(Join-Path $root 'assets\menu\menu_reference_1.png')" `
+    --reference "menu4=$(Join-Path $root 'assets\menu\menu_reference_4.png')" `
     --frame-counter-address $counterAddress `
     --output-dir $outputFull `
     --out $generatedLua
@@ -59,22 +63,27 @@ if ($LASTEXITCODE -ne 0) { throw 'Generating the Lua check failed.' }
 
 Write-Output "ROM=$rom"
 Write-Output "FRAME_COUNTER_ADDRESS=0x$($counterAddress.ToString('X4'))"
-# Test-runner mode is headless. allowIoOsAccess is a command-line override for
-# this run only (settings.json is not modified); the check needs it to save
-# the emulator's frame buffer and its report.
-$arguments = @('--testrunner', "--timeout=$TimeoutSeconds", '--debug.scriptWindow.allowIoOsAccess=true', "`"$rom`"", "`"$generatedLua`"")
+# Test-runner mode is headless. Both switches are command-line overrides for
+# this run only (settings.json is not modified): allowIoOsAccess lets the check
+# save the emulator's frame buffers and its report, and port1.type plugs a
+# standard controller into port 1 (the shared settings leave it empty) so the
+# check can inject D-pad presses with emu.setInput.
+$arguments = @('--testrunner', "--timeout=$TimeoutSeconds", '--debug.scriptWindow.allowIoOsAccess=true', '--snes.port1.type=SnesController', "`"$rom`"", "`"$generatedLua`"")
 $process = Start-Process -FilePath $mesen -ArgumentList $arguments -PassThru -Wait -WindowStyle Hidden
 $code = $process.ExitCode
 if (Test-Path -LiteralPath $reportPath) { Get-Content -LiteralPath $reportPath | ForEach-Object { Write-Output "REPORT: $_" } }
-if (Test-Path -LiteralPath $framePath) { Write-Output "FRAME=$framePath" }
+foreach ($framePath in $framePaths) {
+    if (Test-Path -LiteralPath $framePath) { Write-Output "FRAME=$framePath" }
+}
 switch ($code) {
-    0 { Write-Output 'RESULT=pass (frame buffer equals the reference render, fade-in observed, frame counter advancing)' }
+    0 { Write-Output 'RESULT=pass (splash and menu frame buffers equal their reference renders, input moves and wraps the selection, frame counter advancing)' }
     2 { Write-Output 'RESULT=fail (Lua error inside the check)' }
-    3 { Write-Output 'RESULT=fail (picture differs from the reference render)' }
-    4 { Write-Output 'RESULT=fail (frame counter did not advance; NMI not firing)' }
+    3 { Write-Output 'RESULT=fail (picture differs from a reference render)' }
+    4 { Write-Output 'RESULT=fail (frame counter did not advance far enough; NMI not firing)' }
     5 { Write-Output 'RESULT=fail (frame counter address unresolved)' }
-    6 { Write-Output 'RESULT=fail (fade-in not observed mid-fade)' }
-    7 { Write-Output 'RESULT=fail (could not write the frame or report; is Lua IO access allowed?)' }
+    6 { Write-Output 'RESULT=fail (splash fade-in not observed mid-fade)' }
+    7 { Write-Output 'RESULT=fail (could not write the frames or report; is Lua IO access allowed?)' }
+    8 { Write-Output 'RESULT=fail (screen not black between splash and menu)' }
     default { Write-Output "RESULT=fail (MesenCE exit code $code; timeout or ROM did not load)" }
 }
 exit $code

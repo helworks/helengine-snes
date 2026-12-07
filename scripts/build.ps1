@@ -77,7 +77,7 @@ $record = [ordered]@{
     map = [ordered]@{ path = 'build/helengine_snes.map'; bytes = (Get-Item -LiteralPath $mapPath).Length }
     docker = [ordered]@{ toolchainImage = $toolchainId }
     dependencies = $manifest.toolchain
-    video = [ordered]@{ mode = 1; layers = 'BG1'; resolution = '256x224'; cartridge = 'LoROM SlowROM 32 KiB' }
+    video = [ordered]@{ mode = 1; layers = 'BG1'; resolution = '256x224'; cartridge = "LoROM SlowROM $([int]((Get-Item -LiteralPath $romPath).Length / 1024)) KiB" }
 }
 [System.IO.File]::WriteAllText((Join-Path $buildPath 'build-record.json'), ($record | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
 Write-Output "ROM SHA-256: $hash"
