@@ -106,6 +106,22 @@ def downscale_over_background(width, height, rgba, out_width, out_height, backgr
     """
     if len(rgba) != width * height * 4:
         raise ConversionError("RGBA buffer does not match the image size")
+    pixels = []
+    for sums in _area_sums(width, height, rgba, out_width, out_height):
+        coverage = sums[3] / 255.0
+        out = []
+        for k in range(3):
+            value = sums[k] / 255.0 + background[k] * (1.0 - coverage)
+            out.append(max(0, min(255, int(value + 0.5))))
+        pixels.append(tuple(out))
+    return pixels
+
+
+def _area_sums(width, height, rgba, out_width, out_height):
+    """Exact area average of alpha-weighted channels: per output pixel
+    [sum(w*a*r), sum(w*a*g), sum(w*a*b), sum(w*a)], row-major."""
+    if len(rgba) != width * height * 4:
+        raise ConversionError("RGBA buffer does not match the image size")
     x_taps = _box_taps(width, out_width)
     y_taps = _box_taps(height, out_height)
     stride = width * 4
@@ -121,17 +137,11 @@ def downscale_over_background(width, height, rgba, out_width, out_height, backgr
             alpha,
         ]
         rows.append([[sum(weighted[k][i] * w for i, w in taps) for taps in x_taps] for k in range(4)])
-    pixels = []
+    result = []
     for taps in y_taps:
         for x in range(out_width):
-            sums = [sum(rows[y][k][x] * w for y, w in taps) for k in range(4)]
-            coverage = sums[3] / 255.0
-            out = []
-            for k in range(3):
-                value = sums[k] / 255.0 + background[k] * (1.0 - coverage)
-                out.append(max(0, min(255, int(value + 0.5))))
-            pixels.append(tuple(out))
-    return pixels
+            result.append([sum(rows[y][k][x] * w for y, w in taps) for k in range(4)])
+    return result
 
 
 def select_palette(rgba, background=SPLASH_BACKGROUND_RGB, colour_count=COLOURS_PER_PALETTE, min_distance=6.0):
@@ -243,8 +253,11 @@ class BackgroundData:
         self.tilemap = tilemap            # 1024 tilemap words
         self.flipped_entries = flipped_entries
 
-    def palette_words(self):
-        return [word for palette in self.palettes for word in palette]
+    def palette_words(self, component=None):
+        """CGRAM words; for pair-keyed palettes pick one component (0 idle, 1 selected)."""
+        if component is None:
+            return [word for palette in self.palettes for word in palette]
+        return [key[component] for palette in self.palettes for key in palette]
 
     def tile_bytes(self):
         return b"".join(self.tiles)
@@ -256,13 +269,16 @@ class BackgroundData:
         return b"".join(word.to_bytes(2, "little") for word in self.palette_words())
 
 
-def encode_background(screen, palettes, max_tiles=MAX_TILES, use_flips=True):
-    """Encode a 256x224 BGR555 screen for a 4bpp BG with a 32x32 tilemap.
+def encode_background(screen, palettes, max_tiles=MAX_TILES, use_flips=True, tile_palette=None):
+    """Encode a 256x224 screen for a 4bpp BG with a 32x32 tilemap.
 
     `palettes` is a list of 1..8 palettes; each entry 0 must be the shared
-    backdrop colour, which every tile shows through index 0. Each 8x8 tile
-    uses the first palette containing all its colours. Map rows below the
-    visible 224 lines use the blank tile 0.
+    backdrop colour, which every tile shows through index 0. Colours are
+    BGR555 words, or any hashable key (the menu uses (idle, selected) word
+    pairs) as long as screen and palettes agree. Each 8x8 tile uses the
+    first palette containing all its colours, unless `tile_palette(column,
+    row)` returns a palette number, in which case that palette must cover the
+    tile. Map rows below the visible 224 lines use the blank tile 0.
     """
     if len(screen) != SCREEN_WIDTH * SCREEN_HEIGHT:
         raise ConversionError(f"screen must be {SCREEN_WIDTH}x{SCREEN_HEIGHT}")
@@ -277,7 +293,7 @@ def encode_background(screen, palettes, max_tiles=MAX_TILES, use_flips=True):
             raise ConversionError(f"palette {number} entry 0 is not the shared backdrop colour")
         lookup = {}
         for index, word in enumerate(palette):
-            if not 0 <= word <= 0x7FFF:
+            if isinstance(word, int) and not 0 <= word <= 0x7FFF:
                 raise ConversionError(f"palette {number} colour 0x{word:X} is not BGR555")
             lookup.setdefault(word, index)
         lookups.append(lookup)
@@ -295,11 +311,19 @@ def encode_background(screen, palettes, max_tiles=MAX_TILES, use_flips=True):
             words = [screen[(map_row * 8 + y) * SCREEN_WIDTH + map_column * 8 + x]
                      for y in range(8) for x in range(8)]
             colours = set(words)
-            palette_number = next((n for n, lookup in enumerate(lookups) if colours.issubset(lookup)), None)
+            forced = tile_palette(map_column, map_row) if tile_palette else None
+            if forced is not None:
+                if not 0 <= forced < len(lookups):
+                    raise ConversionError(f"tile at column {map_column}, row {map_row} is assigned missing palette {forced}")
+                palette_number = forced if colours.issubset(lookups[forced]) else None
+            else:
+                palette_number = next((n for n, lookup in enumerate(lookups) if colours.issubset(lookup)), None)
             if palette_number is None:
+                names = ", ".join(f"0x{w:04X}" if isinstance(w, int) else repr(w) for w in sorted(colours, key=repr))
+                where = f"palette {forced}" if forced is not None else "single palette"
                 raise ConversionError(
                     f"tile at column {map_column}, row {map_row} uses {len(colours)} colours "
-                    f"({', '.join(f'0x{w:04X}' for w in sorted(colours))}) that no single palette covers")
+                    f"({names}) that no {where} covers")
             indices = tuple(lookups[palette_number][w] for w in words)
             variants = [(indices, 0)]
             if use_flips:
@@ -411,6 +435,317 @@ def write_splash_outputs(out_dir, data, reference, manifest):
         handle.write(encode_png_rgb(SCREEN_WIDTH, SCREEN_HEIGHT, reference))
 
 
+# --- Demo Disc main menu ---------------------------------------------------
+#
+# The desktop menu (DemoDiscStandardMainMenuSceneFactory, 1280x720) is
+# stretched to 256x224 the way the PS1 port's cooked layout stretches it,
+# with item rows snapped to whole tiles so each row owns its own palette:
+# x * 0.2, y * 0.311. Images (background texels, logo) keep their aspect.
+
+MENU_LABELS = ("Rendering", "Physics", "Games", "Benchmarks", "Options")
+MENU_SURFACE = (60, 41, 76)
+MENU_SURFACE_ALPHA = 232
+MENU_SURFACE_BORDER = (135, 94, 163)
+MENU_ACCENT = (201, 147, 255)
+MENU_ACCENT_SECONDARY = (118, 219, 209)
+MENU_TEXT = (249, 243, 255)
+MENU_MUTED_TEXT = (211, 198, 228)
+MENU_BACKGROUND_TINT = 192
+MENU_FOOTER_TEXT = "MADE BY HELENA / HELEN OF CODE"
+MENU_TITLE_LINES = ("HELENGINE", "DEMO DISC")
+
+MENU_PANEL_WIDTH = 104          # 512 * 0.2 = 102.4, snapped to 13 tiles
+MENU_ITEM_TOP = 32              # 90 * 0.311 = 28, snapped to tile row 4
+MENU_ITEM_HEIGHT = 28           # 96 * 0.311 = 29.9
+MENU_ITEM_STEP = 32             # one item per 4 tile rows (14 px spacing -> 4)
+MENU_ITEM_LABEL_X = 4           # 20 * 0.2
+MENU_ITEM_LABEL_TOP = 3         # 10 * 0.311
+MENU_LOGO_SIZE = 137            # 440 * 0.311, square
+MENU_LOGO_X = 256 - 9 - MENU_LOGO_SIZE    # right margin 44 * 0.2
+MENU_LOGO_Y = 224 - 24 - MENU_LOGO_SIZE   # bottom margin 76 * 0.311
+MENU_TITLE_RIGHT = 256 - 9      # right margin 44 * 0.2
+MENU_TITLE_TOPS = (9, 29)       # 28 * 0.311 and + 64 * 0.311
+MENU_FOOTER_TOP = 209           # bottom 8 * 0.311, height 42 * 0.311
+MENU_FOOTER_HEIGHT = 13
+MENU_FOOTER_TEXT_X = 4
+MENU_FOOTER_TEXT_TOP = 210
+# Font sizes (pixels per em) are the Demo Disc's own per-platform sizes for the
+# Nintendo DS, the other 256-pixel-wide target: buttons 17, title 13, footer 9.
+MENU_BUTTON_PPEM = 17
+MENU_TITLE_PPEM = 13
+MENU_FOOTER_PPEM = 9
+
+MENU_FIRST_ITEM_PALETTE = 1
+MENU_LOGO_PALETTE = 1 + len(MENU_LABELS)
+MENU_COLOURS_PER_PALETTE = COLOURS_PER_PALETTE
+MENU_MIN_DISTANCE = 3.0
+
+
+class Canvas:
+    """A 256x224 RGB drawing surface with the few primitives the menu needs."""
+
+    def __init__(self, fill=(0, 0, 0)):
+        self.pixels = [tuple(fill)] * (SCREEN_WIDTH * SCREEN_HEIGHT)
+
+    def get(self, x, y):
+        return self.pixels[y * SCREEN_WIDTH + x]
+
+    def put(self, x, y, rgb):
+        if 0 <= x < SCREEN_WIDTH and 0 <= y < SCREEN_HEIGHT:
+            self.pixels[y * SCREEN_WIDTH + x] = tuple(rgb)
+
+    def fill_rect(self, x, y, width, height, rgb, alpha=255):
+        for py in range(max(0, y), min(SCREEN_HEIGHT, y + height)):
+            for px in range(max(0, x), min(SCREEN_WIDTH, x + width)):
+                under = self.get(px, py)
+                self.put(px, py, tuple((c * alpha + u * (255 - alpha) + 127) // 255 for c, u in zip(rgb, under)))
+
+    def frame_rect(self, x, y, width, height, rgb):
+        self.fill_rect(x, y, width, 1, rgb)
+        self.fill_rect(x, y + height - 1, width, 1, rgb)
+        self.fill_rect(x, y, 1, height, rgb)
+        self.fill_rect(x + width - 1, y, 1, height, rgb)
+
+    def blit_area_sums(self, x, y, size, sums):
+        """Composite a premultiplied area-averaged image (see _area_sums) over the canvas."""
+        for row in range(size):
+            for column in range(size):
+                s = sums[row * size + column]
+                coverage = s[3] / 255.0
+                under = self.get(x + column, y + row)
+                self.put(x + column, y + row, tuple(
+                    max(0, min(255, int(s[k] / 255.0 + under[k] * (1.0 - coverage) + 0.5))) for k in range(3)))
+
+    def draw_text(self, bitmap, x, top, colour, outline=None):
+        """Draw a TextBitmap with its box at (x, top); outline is a 1-pixel 8-neighbour ring."""
+        mask = bitmap.mask
+        if outline is not None:
+            for y in range(-1, bitmap.height + 1):
+                for xx in range(-1, bitmap.width + 1):
+                    inside = 0 <= y < bitmap.height and 0 <= xx < bitmap.width and mask[y][xx]
+                    if inside:
+                        continue
+                    near = any(0 <= y + dy < bitmap.height and 0 <= xx + dx < bitmap.width and mask[y + dy][xx + dx]
+                               for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+                    if near:
+                        self.put(x + xx, top + y, outline)
+        for y in range(bitmap.height):
+            for xx in range(bitmap.width):
+                if mask[y][xx]:
+                    self.put(x + xx, top + y, colour)
+
+
+def menu_item_tile_rows(item):
+    first = (MENU_ITEM_TOP + item * MENU_ITEM_STEP) // TILE_SIZE
+    return range(first, first + MENU_ITEM_STEP // TILE_SIZE)
+
+
+def menu_tile_palette(column, row):
+    """Palette of each map tile: one per menu item row, one for the logo, 0 elsewhere."""
+    if column < MENU_PANEL_WIDTH // TILE_SIZE:
+        for item in range(len(MENU_LABELS)):
+            if row in menu_item_tile_rows(item):
+                return MENU_FIRST_ITEM_PALETTE + item
+    logo_columns = range(MENU_LOGO_X // TILE_SIZE, (MENU_LOGO_X + MENU_LOGO_SIZE - 1) // TILE_SIZE + 1)
+    logo_rows = range(MENU_LOGO_Y // TILE_SIZE, (MENU_LOGO_Y + MENU_LOGO_SIZE - 1) // TILE_SIZE + 1)
+    if column in logo_columns and row in logo_rows:
+        return MENU_LOGO_PALETTE
+    return 0
+
+
+def compose_menu(background_texture, logo_sums, fonts, selected):
+    """Draw the menu with every item idle (selected=False) or every item selected (True)."""
+    tex_width, tex_height, tex_rgba = background_texture
+    canvas = Canvas()
+    # Background: the menu texture at one texel per pixel around its centre
+    # (rotation 0), tinted by the sprite colour 192/255.
+    ox = (tex_width - SCREEN_WIDTH) // 2
+    oy = (tex_height - SCREEN_HEIGHT) // 2
+    for y in range(SCREEN_HEIGHT):
+        for x in range(SCREEN_WIDTH):
+            i = ((y + oy) % tex_height * tex_width + (x + ox) % tex_width) * 4
+            r, g, b, a = tex_rgba[i:i + 4]
+            canvas.put(x, y, tuple((c * a // 255 * MENU_BACKGROUND_TINT + 127) // 255 for c in (r, g, b)))
+    # Left panel surface (232/255 opaque) with its border; square corners as on N64.
+    canvas.fill_rect(0, 0, MENU_PANEL_WIDTH, SCREEN_HEIGHT, MENU_SURFACE, MENU_SURFACE_ALPHA)
+    canvas.frame_rect(0, 0, MENU_PANEL_WIDTH, SCREEN_HEIGHT, MENU_SURFACE_BORDER)
+    # Decorative logo, bottom right.
+    canvas.blit_area_sums(MENU_LOGO_X, MENU_LOGO_Y, MENU_LOGO_SIZE, logo_sums)
+    # Item rows: teal fill with purple border when idle, lilac with teal border when selected.
+    fill = MENU_ACCENT if selected else MENU_ACCENT_SECONDARY
+    border = MENU_ACCENT_SECONDARY if selected else MENU_SURFACE_BORDER
+    for item, label in enumerate(MENU_LABELS):
+        top = MENU_ITEM_TOP + item * MENU_ITEM_STEP
+        canvas.fill_rect(0, top, MENU_PANEL_WIDTH, MENU_ITEM_HEIGHT, fill)
+        canvas.frame_rect(0, top, MENU_PANEL_WIDTH, MENU_ITEM_HEIGHT, border)
+        canvas.draw_text(fonts["button"][label], MENU_ITEM_LABEL_X, top + MENU_ITEM_LABEL_TOP, MENU_TEXT, MENU_SURFACE_BORDER)
+    # Platform info, right aligned top right.
+    for line, top, colour in zip(MENU_TITLE_LINES, MENU_TITLE_TOPS, (MENU_TEXT, MENU_MUTED_TEXT)):
+        bitmap = fonts["title"][line]
+        canvas.draw_text(bitmap, MENU_TITLE_RIGHT - bitmap.width, top, colour, MENU_SURFACE_BORDER)
+    # Footer strip with its maker line (static: the desktop marquee is not reproduced).
+    canvas.fill_rect(0, MENU_FOOTER_TOP, SCREEN_WIDTH, MENU_FOOTER_HEIGHT, MENU_SURFACE, MENU_SURFACE_ALPHA)
+    canvas.fill_rect(0, MENU_FOOTER_TOP, SCREEN_WIDTH, 1, MENU_MUTED_TEXT)
+    canvas.fill_rect(0, MENU_FOOTER_TOP + MENU_FOOTER_HEIGHT - 1, SCREEN_WIDTH, 1, MENU_MUTED_TEXT)
+    canvas.draw_text(fonts["footer"][MENU_FOOTER_TEXT], MENU_FOOTER_TEXT_X, MENU_FOOTER_TEXT_TOP, MENU_MUTED_TEXT)
+    return canvas.pixels
+
+
+def _distance_squared(a, b):
+    return sum((p - q) ** 2 for p, q in zip(a, b))
+
+
+def select_pair_palette(counts, backdrop, colour_count, min_distance):
+    """Greedy coverage-ordered palette over (idle, selected) BGR555 pairs; entry 0 is the backdrop."""
+    chosen = [backdrop]
+    limit = min_distance * min_distance
+    for pair, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+        if len(chosen) >= colour_count:
+            break
+        if all(max(_distance_squared(_five_bit(pair[0]), _five_bit(c[0])),
+                   _distance_squared(_five_bit(pair[1]), _five_bit(c[1]))) >= limit for c in chosen):
+            chosen.append(pair)
+    return chosen
+
+
+def nearest_pair(pair, palette):
+    idle, selected = bgr555_to_rgb888(pair[0]), bgr555_to_rgb888(pair[1])
+    return min(palette, key=lambda c: (_distance_squared(idle, bgr555_to_rgb888(c[0]))
+                                       + _distance_squared(selected, bgr555_to_rgb888(c[1])), c))
+
+
+def convert_menu_screens(idle_rgb, selected_rgb, tile_palette=menu_tile_palette, palette_count=MENU_LOGO_PALETTE + 1,
+                         item_count=len(MENU_LABELS), max_tiles=MAX_TILES, min_distance=MENU_MIN_DISTANCE):
+    """Quantise the idle/selected compositions per palette region and encode them.
+
+    Returns (BackgroundData keyed by (idle, selected) pairs, pair screen).
+    Only item palettes may differ between the two states; anything else fails.
+    """
+    pairs = [(rgb888_to_bgr555(a), rgb888_to_bgr555(b)) for a, b in zip(idle_rgb, selected_rgb)]
+    region_counts = [Counter() for _ in range(palette_count)]
+    region_of = []
+    for index, pair in enumerate(pairs):
+        x, y = index % SCREEN_WIDTH, index // SCREEN_WIDTH
+        region = tile_palette(x // TILE_SIZE, y // TILE_SIZE)
+        if not 0 <= region < palette_count:
+            raise ConversionError(f"pixel ({x}, {y}) is assigned missing palette {region}")
+        is_item = MENU_FIRST_ITEM_PALETTE <= region < MENU_FIRST_ITEM_PALETTE + item_count
+        if pair[0] != pair[1] and not is_item:
+            raise ConversionError(f"pixel ({x}, {y}) changes with the selection but is not in an item palette")
+        region_counts[region][pair] += 1
+        region_of.append(region)
+    if not region_counts[0]:
+        raise ConversionError("palette 0 covers no pixels; it supplies the backdrop colour")
+    backdrop = min(region_counts[0].items(), key=lambda item: (-item[1], item[0]))[0]
+    palettes = [select_pair_palette(counts, backdrop, MENU_COLOURS_PER_PALETTE, min_distance) for counts in region_counts]
+    lookups = [{} for _ in palettes]
+    screen = []
+    for pair, region in zip(pairs, region_of):
+        mapped = lookups[region].get(pair)
+        if mapped is None:
+            mapped = lookups[region][pair] = nearest_pair(pair, palettes[region])
+        screen.append(mapped)
+    return encode_background(screen, palettes, max_tiles=max_tiles, tile_palette=tile_palette), screen
+
+
+def menu_selection_palette_words(data, selection, first_item_palette=MENU_FIRST_ITEM_PALETTE):
+    """CGRAM as the runtime sets it: idle palettes, with the selected item's palette swapped in."""
+    words = data.palette_words(0)
+    selected = data.palette_words(1)
+    start = (first_item_palette + selection) * COLOURS_PER_PALETTE
+    words[start:start + COLOURS_PER_PALETTE] = selected[start:start + COLOURS_PER_PALETTE]
+    return words
+
+
+def menu_expected_rgb(screen, selection, tile_palette=menu_tile_palette):
+    """The pair screen resolved for one selection: selected colours only inside that item's palette."""
+    target = MENU_FIRST_ITEM_PALETTE + selection
+    out = []
+    for index, pair in enumerate(screen):
+        x, y = index % SCREEN_WIDTH, index // SCREEN_WIDTH
+        out.append(pair[1] if tile_palette(x // TILE_SIZE, y // TILE_SIZE) == target else pair[0])
+    return screen_to_rgb(out)
+
+
+def convert_menu(sources, max_tiles=MAX_TILES):
+    """Run the menu pipeline. `sources` maps background, logo, button_font, title_font,
+    footer_font to (file name, bytes). Returns (data, references, manifest)."""
+    if __package__ in (None, ""):
+        from tools.ttf_raster import TrueTypeFont, render_text
+    else:
+        from .ttf_raster import TrueTypeFont, render_text
+    background = read_png_rgba(sources["background"][1])
+    logo_width, logo_height, logo_rgba = read_png_rgba(sources["logo"][1])
+    logo_sums = _area_sums(logo_width, logo_height, logo_rgba, MENU_LOGO_SIZE, MENU_LOGO_SIZE)
+    button_font = TrueTypeFont(sources["button_font"][1])
+    title_font = TrueTypeFont(sources["title_font"][1])
+    footer_font = TrueTypeFont(sources["footer_font"][1])
+    fonts = {
+        "button": {label: render_text(button_font, label, MENU_BUTTON_PPEM) for label in MENU_LABELS},
+        "title": {line: render_text(title_font, line, MENU_TITLE_PPEM) for line in MENU_TITLE_LINES},
+        "footer": {MENU_FOOTER_TEXT: render_text(footer_font, MENU_FOOTER_TEXT, MENU_FOOTER_PPEM)},
+    }
+    for label, bitmap in fonts["button"].items():
+        if MENU_ITEM_LABEL_X + bitmap.width + 1 > MENU_PANEL_WIDTH:
+            raise ConversionError(f"label {label!r} is {bitmap.width} px wide and does not fit the {MENU_PANEL_WIDTH} px panel")
+    idle = compose_menu(background, logo_sums, fonts, selected=False)
+    selected = compose_menu(background, logo_sums, fonts, selected=True)
+    data, screen = convert_menu_screens(idle, selected, max_tiles=max_tiles)
+    references = []
+    for selection in range(len(MENU_LABELS)):
+        rendered = render_background(menu_selection_palette_words(data, selection), data.tile_bytes(), data.tilemap)
+        if rendered != menu_expected_rgb(screen, selection):
+            raise ConversionError(f"decoded tiles do not reproduce selection {selection} (encoder bug)")
+        references.append(rendered)
+    manifest = {
+        "sources": {key: {"file": name, "sha256": hashlib.sha256(blob).hexdigest()} for key, (name, blob) in sorted(sources.items())},
+        "labels": list(MENU_LABELS),
+        "layout": {"panelWidth": MENU_PANEL_WIDTH, "itemTop": MENU_ITEM_TOP, "itemHeight": MENU_ITEM_HEIGHT,
+                   "itemStep": MENU_ITEM_STEP, "logo": [MENU_LOGO_X, MENU_LOGO_Y, MENU_LOGO_SIZE],
+                   "titleTops": list(MENU_TITLE_TOPS), "footerTop": MENU_FOOTER_TOP,
+                   "fontPixelsPerEm": {"button": MENU_BUTTON_PPEM, "title": MENU_TITLE_PPEM, "footer": MENU_FOOTER_PPEM}},
+        "bgMode": 1, "bitsPerPixel": 4,
+        "palettes": len(data.palettes),
+        "palettePurpose": ["background, panel, title, footer"] + [f"item {i}: {label}" for i, label in enumerate(MENU_LABELS)] + ["logo"],
+        "firstItemPalette": MENU_FIRST_ITEM_PALETTE,
+        "tiles": len(data.tiles),
+        "flippedTilemapEntries": data.flipped_entries,
+        "bytes": {"palettes": len(data.palettes) * 32, "tiles": len(data.tile_bytes()), "tilemap": len(data.tilemap_bytes())},
+        "referenceRgbSha256": [hashlib.sha256(r).hexdigest() for r in references],
+    }
+    return data, references, manifest
+
+
+def _words_bytes(words):
+    return b"".join(word.to_bytes(2, "little") for word in words)
+
+
+def write_menu_outputs(out_dir, data, references, manifest):
+    os.makedirs(out_dir, exist_ok=True)
+    blobs = {
+        "menu_palettes_idle.bin": _words_bytes(data.palette_words(0)),
+        "menu_palettes_selected.bin": _words_bytes(data.palette_words(1)),
+        "menu_tiles.bin": data.tile_bytes(),
+        "menu_tilemap.bin": data.tilemap_bytes(),
+    }
+    for selection, reference in enumerate(references):
+        blobs[f"menu_reference_{selection}.png"] = encode_png_rgb(SCREEN_WIDTH, SCREEN_HEIGHT, reference)
+    for name, blob in blobs.items():
+        with open(os.path.join(out_dir, name), "wb") as handle:
+            handle.write(blob)
+    with open(os.path.join(out_dir, "menu_manifest.json"), "w", encoding="ascii", newline="\n") as handle:
+        handle.write(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
+MENU_SOURCE_PATHS = {
+    "background": "assets/textures/menu/main_menu_background.png",
+    "logo": "assets/textures/menu/helengine-logo.png",
+    "button_font": "assets/fonts/DemoDiscMenuButtons.ttf",
+    "title_font": "assets/fonts/DemoDiscMenuTitle.ttf",
+    "footer_font": "assets/fonts/DemoDiscMenuCarousel.ttf",
+}
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -420,7 +755,25 @@ def main(argv):
     splash.add_argument("--colours", type=int, default=COLOURS_PER_PALETTE)
     splash.add_argument("--min-distance", type=float, default=6.0)
     splash.add_argument("--max-tiles", type=int, default=MAX_TILES)
+    menu = sub.add_parser("menu", help="convert the Demo Disc main menu")
+    menu.add_argument("--demodisc-root", required=True, help="Demo Disc project checkout (read only)")
+    menu.add_argument("--out-dir", required=True)
+    menu.add_argument("--max-tiles", type=int, default=MAX_TILES)
     args = parser.parse_args(argv)
+    if args.command == "menu":
+        sources = {}
+        for key, relative in MENU_SOURCE_PATHS.items():
+            with open(os.path.join(args.demodisc_root, relative), "rb") as handle:
+                sources[key] = (relative, handle.read())
+        try:
+            data, references, manifest = convert_menu(sources, args.max_tiles)
+        except ConversionError as error:
+            print(f"snes_background: {error}", file=sys.stderr)
+            return 1
+        write_menu_outputs(args.out_dir, data, references, manifest)
+        print(f"snes_background: menu {len(data.tiles)} tiles ({data.flipped_entries} flipped entries), "
+              f"{len(data.palettes)} palettes, {manifest['bytes']['tiles']} tile bytes -> {args.out_dir}")
+        return 0
     with open(args.source, "rb") as handle:
         source_bytes = handle.read()
     try:

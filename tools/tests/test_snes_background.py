@@ -235,5 +235,98 @@ class ConvertSplashTests(unittest.TestCase):
         self.assertTrue(text.endswith("\n"))
 
 
+class MenuLayoutTests(unittest.TestCase):
+    def test_each_item_row_owns_four_tile_rows_and_its_own_palette(self):
+        for item in range(5):
+            rows = list(sb.menu_item_tile_rows(item))
+            self.assertEqual(rows, list(range(4 + 4 * item, 8 + 4 * item)))
+            for row in rows:
+                self.assertEqual(sb.menu_tile_palette(0, row), 1 + item)
+                self.assertEqual(sb.menu_tile_palette(12, row), 1 + item)
+
+    def test_logo_area_uses_the_logo_palette_and_the_rest_palette_zero(self):
+        self.assertEqual(sb.menu_tile_palette(13, 7), sb.MENU_LOGO_PALETTE)
+        self.assertEqual(sb.menu_tile_palette(30, 24), sb.MENU_LOGO_PALETTE)
+        for column, row in ((0, 0), (0, 3), (0, 24), (12, 27), (31, 0), (13, 6), (31, 7), (13, 25)):
+            self.assertEqual(sb.menu_tile_palette(column, row), 0, (column, row))
+
+
+def two_state_screens(differ_at):
+    """Idle/selected RGB screens: black, with every pixel in differ_at teal idle / lilac selected."""
+    idle = [(0, 0, 0)] * (W * H)
+    selected = list(idle)
+    for x, y in differ_at:
+        idle[y * W + x] = sb.MENU_ACCENT_SECONDARY
+        selected[y * W + x] = sb.MENU_ACCENT
+    return idle, selected
+
+
+class MenuConversionTests(unittest.TestCase):
+    def test_item_palettes_carry_idle_and_selected_colours(self):
+        cells = [(x, y) for item in (0, 2) for x in range(8) for y in range(32 + 32 * item, 40 + 32 * item)]
+        data, screen = sb.convert_menu_screens(*two_state_screens(cells))
+        teal = sb.rgb888_to_bgr555(sb.MENU_ACCENT_SECONDARY)
+        lilac = sb.rgb888_to_bgr555(sb.MENU_ACCENT)
+        for item in (0, 2):
+            start = (1 + item) * 16
+            self.assertIn(teal, data.palette_words(0)[start:start + 16])
+            self.assertIn(lilac, data.palette_words(1)[start:start + 16])
+
+    def test_selection_swaps_only_that_items_palette(self):
+        cells = [(x, y) for item in range(5) for x in range(8) for y in range(32 + 32 * item, 40 + 32 * item)]
+        data, screen = sb.convert_menu_screens(*two_state_screens(cells))
+        for selection in range(5):
+            rendered = sb.render_background(sb.menu_selection_palette_words(data, selection), data.tile_bytes(), data.tilemap)
+            self.assertEqual(rendered, sb.menu_expected_rgb(screen, selection))
+            lilac_rows = {y for y in range(H) if rendered[(y * W) * 3:(y * W) * 3 + 3] == bytes(sb.bgr555_to_rgb888(sb.rgb888_to_bgr555(sb.MENU_ACCENT)))}
+            self.assertEqual(lilac_rows, set(range(32 + 32 * selection, 40 + 32 * selection)))
+
+    def test_selection_dependent_pixel_outside_an_item_fails(self):
+        with self.assertRaises(sb.ConversionError):
+            sb.convert_menu_screens(*two_state_screens([(200, 10)]))
+
+    def test_forced_palette_must_cover_the_tile(self):
+        screen = blank_screen()
+        screen[0] = RED
+        with self.assertRaises(sb.ConversionError) as caught:
+            sb.encode_background(screen, [[BLACK, RED], [BLACK, GREEN]], tile_palette=lambda c, r: 1)
+        self.assertIn("palette 1", str(caught.exception))
+
+
+class MenuEndToEndTests(unittest.TestCase):
+    def _sources(self, advance):
+        from tools.tests.font_fixtures import make_font
+        background = png_codec.encode_png_rgb(48, 24, bytes((x * 5) & 0xFF for x in range(48 * 24 * 3)))
+        logo = png_codec.encode_png_rgb(20, 20, bytes([200, 200, 200] * 400))
+        font = make_font(advance=advance)
+        return {
+            "background": ("bg.png", background),
+            "logo": ("logo.png", logo),
+            "button_font": ("button.ttf", font),
+            "title_font": ("title.ttf", font),
+            "footer_font": ("footer.ttf", font),
+        }
+
+    def test_references_differ_only_in_the_selected_rows(self):
+        data, references, manifest = sb.convert_menu(self._sources(advance=400))
+        self.assertEqual(len(references), 5)
+        self.assertEqual(manifest["palettes"], 7)
+        self.assertLessEqual(manifest["tiles"], sb.MAX_TILES)
+
+        def changed_rows(a, b):
+            return {i // (W * 3) for i in range(0, len(a), 3) if a[i:i + 3] != b[i:i + 3]}
+
+        for selection in range(1, 5):
+            rows = changed_rows(references[0], references[selection])
+            item_rows = set(range(32, 64)) | set(range(32 + 32 * selection, 64 + 32 * selection))
+            self.assertTrue(rows, selection)
+            self.assertTrue(rows <= item_rows, (selection, sorted(rows - item_rows)))
+
+    def test_label_wider_than_the_panel_fails_loudly(self):
+        with self.assertRaises(sb.ConversionError) as caught:
+            sb.convert_menu(self._sources(advance=600))
+        self.assertIn("does not fit", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

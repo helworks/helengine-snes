@@ -33,6 +33,10 @@ def validate(image, expected_title=DEFAULT_TITLE):
     if size < BANK_SIZE or size % BANK_SIZE != 0:
         problems.append(f"image size {size} is not a multiple of {BANK_SIZE}")
         return problems
+    if size & (size - 1):
+        # A plain sum is only the cartridge checksum when no mirrored tail is needed.
+        problems.append(f"image size {size} is not a power of two")
+        return problems
 
     title = image[HEADER_OFFSET:HEADER_OFFSET + TITLE_LENGTH]
     expected = expected_title.encode("ascii").ljust(TITLE_LENGTH, b" ")

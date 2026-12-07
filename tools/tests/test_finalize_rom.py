@@ -32,6 +32,25 @@ class FinalizeRomTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             finalize_rom.finalize(bytes(make_lorom_image()) + b"\x00" * 100, "HELENGINE SNES")
 
+    def test_appended_bank_follows_bank_zero_and_sets_the_size_byte(self):
+        bank = bytes(range(256)) * 128
+        result = finalize_rom.finalize(bytes(make_lorom_image()), "HELENGINE SNES", [bank])
+        self.assertEqual(len(result), 0x10000)
+        self.assertEqual(result[0x8000:], bank)
+        self.assertEqual(result[0x7FD7], 0x06)  # 1 KiB << 6 = 64 KiB
+
+    def test_single_bank_keeps_size_byte_five(self):
+        result = finalize_rom.finalize(bytes(make_lorom_image()), "HELENGINE SNES")
+        self.assertEqual(result[0x7FD7], 0x05)
+
+    def test_rejects_partial_appended_bank(self):
+        with self.assertRaises(ValueError):
+            finalize_rom.finalize(bytes(make_lorom_image()), "HELENGINE SNES", [bytes(0x4000)])
+
+    def test_rejects_appended_banks_that_make_three_banks(self):
+        with self.assertRaises(ValueError):
+            finalize_rom.finalize(bytes(make_lorom_image()), "HELENGINE SNES", [bytes(0x8000), bytes(0x8000)])
+
 
 if __name__ == "__main__":
     unittest.main()
